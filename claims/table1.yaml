@@ -1,0 +1,12 @@
+id: table1
+title: Table 1 balanced accuracy on the 20-example held-out split
+source: fixtures/heldout-split/README.md
+command: [python, check.py]
+cwd: fixtures/heldout-split
+frozen_paths:
+  - claims/table1.yaml
+  - fixtures/heldout-split/data.json
+expect:
+  metric: balanced_accuracy
+  value: 0.8666666666666667
+  abs_tol: 0.0000000001
