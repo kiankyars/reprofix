@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ReproFix</title>
+  <style>
+    :root { --bg:#0b0d10; --panel:#14181e; --line:#2a313c; --text:#e8edf4; --muted:#8b96a8; --ok:#3dd68c; --fail:#ff5d5d; --accent:#7aa2ff; }
+    * { box-sizing: border-box; }
+    html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:14px/1.45 ui-sans-serif, system-ui, sans-serif; }
+    header { display:flex; justify-content:space-between; padding:16px 22px; border-bottom:1px solid var(--line); }
+    header strong { letter-spacing:.08em; text-transform:uppercase; font-size:12px; }
+    header span { color:var(--muted); }
+    main { display:grid; grid-template-columns:1.1fr 1fr 1fr; gap:14px; padding:14px; height:calc(100% - 58px); }
+    section { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px; overflow:auto; }
+    h2 { margin:0 0 12px; font-size:12px; letter-spacing:.12em; text-transform:uppercase; color:var(--muted); }
+    .verdict { font-size:28px; font-weight:700; letter-spacing:.08em; margin:8px 0 16px; }
+    .verdict.ok { color:var(--ok); } .verdict.fail { color:var(--fail); }
+    .kv { display:grid; grid-template-columns:110px 1fr; gap:6px 10px; color:var(--muted); }
+    .kv b { color:var(--text); font-weight:600; }
+    pre { white-space:pre-wrap; font:12px/1.4 ui-monospace, Menlo, monospace; color:var(--muted); }
+    textarea { width:100%; height:180px; background:#0b0d10; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:10px; font:12px ui-monospace, Menlo, monospace; }
+    button { background:var(--accent); color:#08101f; border:0; border-radius:8px; padding:10px 12px; font-weight:700; cursor:pointer; margin:8px 8px 0 0; }
+    button.danger { background:var(--fail); color:#1a0505; }
+    button:disabled { opacity:.45; cursor:not-allowed; }
+    a { color:var(--accent); }
+  </style>
+</head>
+<body>
+  <header>
+    <div><strong>ReproFix</strong> · frozen claim, subprocess verdict</div>
+    <span><a href="http://localhost:8790" target="_blank" rel="noreferrer">TrueForge</a></span>
+  </header>
+  <main>
+    <section>
+      <h2>Claim</h2>
+      <div class="kv" id="claim"></div>
+    </section>
+    <section>
+      <h2>Sandbox run</h2>
+      <div class="verdict" id="verdict">—</div>
+      <div class="kv" id="obs"></div>
+      <pre id="log"></pre>
+      <button id="run">Run Table 1</button>
+    </section>
+    <section>
+      <h2>Patch</h2>
+      <p>Unified diff. Frozen paths: <code>claims/table1.yaml</code>, <code>data.json</code>.</p>
+      <textarea id="diff" placeholder="--- a/fixtures/heldout-split/check.py"></textarea>
+      <button id="trial">Try in temp copy</button>
+      <button class="danger" id="apply" disabled>Apply to repo</button>
+      <pre id="patchlog"></pre>
+    </section>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    function esc(v) {
+      return String(v).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#39;");
+    }
+    let last = null;
+    let trialPassed = false;
+    async function api(path, body) {
+      const res = await fetch(path, {
+        method: body === undefined && path === "/api/run" ? "GET" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || res.statusText);
+      return data;
+    }
+    function render(result) {
+      last = result;
+      const c = result.claim;
+      $("claim").innerHTML = `
+        <span>Title</span><b>${esc(c.title)}</b>
+        <span>Expect</span><b>${esc(c.expect_metric)} = ${esc(c.expect_value)}</b>
+        <span>Command</span><b>${esc(c.command.join(" "))}</b>
+        <span>Source</span><b>${esc(c.source)}</b>`;
+      $("verdict").textContent = result.passed ? "PASS" : "FAIL";
+      $("verdict").className = "verdict " + (result.passed ? "ok" : "fail");
+      $("obs").innerHTML = `
+        <span>Observed</span><b>${esc(result.observed_metric)} = ${esc(result.observed_value)}</b>
+        <span>Reason</span><b>${esc(result.reason)}</b>
+        <span>Exit</span><b>${esc(result.exit_code)}</b>`;
+      $("log").textContent = (result.stdout || "") + (result.stderr || "");
+    }
+    $("run").addEventListener("click", async () => {
+      trialPassed = false; $("apply").disabled = true;
+      render(await api("/api/run"));
+    });
+    $("trial").addEventListener("click", async () => {
+      $("patchlog").textContent = "trying patch in a temp copy…";
+      try {
+        const result = await api("/api/try-patch", { diff: $("diff").value });
+        trialPassed = result.passed;
+        $("apply").disabled = !trialPassed;
+        $("patchlog").textContent = trialPassed ? "temp copy PASSES. Apply still needs you." : "temp copy still FAILS: " + result.reason;
+        render(result);
+      } catch (err) { $("patchlog").textContent = err.message; trialPassed = false; $("apply").disabled = true; }
+    });
+    $("apply").addEventListener("click", async () => {
+      $("patchlog").textContent = "writing the repo…";
+      try {
+        const result = await api("/api/apply-patch", { diff: $("diff").value });
+        $("patchlog").textContent = "applied. Claim files unchanged. Open a Qodo PR for the scoring fix if this is product code.";
+        render(result);
+        $("apply").disabled = true;
+      } catch (err) { $("patchlog").textContent = err.message; }
+    });
+    api("/api/run").then(render).catch((err) => { $("log").textContent = err.message; });
+  </script>
+</body>
+</html>
